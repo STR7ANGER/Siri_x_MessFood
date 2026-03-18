@@ -1,5 +1,7 @@
 const API_URL =
   "https://student.bennetterp.camu.in/api/mess-management/get-student-menu-list";
+const UPSTASH_REDIS_REST_URL = process.env.UPSTASH_REDIS_REST_URL;
+const UPSTASH_REDIS_REST_TOKEN = process.env.UPSTASH_REDIS_REST_TOKEN;
 
 module.exports = async function handler(req, res) {
   try {
@@ -20,6 +22,15 @@ module.exports = async function handler(req, res) {
     }
 
     const day = normalizeDay(req.query?.day || req.body?.day || currentDayIST());
+    const cacheKey = cacheKeyForDay(day);
+
+    if (UPSTASH_REDIS_REST_URL && UPSTASH_REDIS_REST_TOKEN) {
+      const cached = await redisGet(cacheKey);
+      if (cached) {
+        res.status(200).json(JSON.parse(cached));
+        return;
+      }
+    }
 
     const response = await fetch(API_URL, {
       method: "POST",
@@ -57,6 +68,11 @@ module.exports = async function handler(req, res) {
       else if (name.includes("lunch")) result.lunch = clean(meal.msNme);
       else if (name.includes("snack")) result.snacks = clean(meal.msNme);
       else if (name.includes("dinner")) result.dinner = clean(meal.msNme);
+    }
+
+    if (UPSTASH_REDIS_REST_URL && UPSTASH_REDIS_REST_TOKEN) {
+      const ttlSeconds = secondsUntilNext1210IST();
+      await redisSetEx(cacheKey, ttlSeconds, JSON.stringify(result));
     }
 
     res.status(200).json(result);
@@ -104,4 +120,67 @@ function currentDayIST() {
     timeZone: "Asia/Kolkata",
   }).format(new Date());
   return short.toUpperCase();
+}
+
+function cacheKeyForDay(day) {
+  const dateStr = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Kolkata",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date());
+  return `menu:${dateStr}:${day}`;
+}
+
+function secondsUntilNext1210IST() {
+  const now = new Date();
+  const formatter = new Intl.DateTimeFormat("en-US", {
+    timeZone: "Asia/Kolkata",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  });
+  const parts = Object.fromEntries(
+    formatter.formatToParts(now).map((p) => [p.type, p.value])
+  );
+
+  const year = Number(parts.year);
+  const month = Number(parts.month) - 1;
+  const day = Number(parts.day);
+  const hour = Number(parts.hour);
+  const minute = Number(parts.minute);
+  const second = Number(parts.second);
+
+  const currentIST = new Date(Date.UTC(year, month, day, hour, minute, second));
+  const cutoffIST = new Date(Date.UTC(year, month, day, 12, 10, 0));
+
+  let target = cutoffIST;
+  if (currentIST >= cutoffIST) {
+    target = new Date(Date.UTC(year, month, day + 1, 12, 10, 0));
+  }
+
+  const diffMs = target.getTime() - currentIST.getTime();
+  return Math.max(60, Math.ceil(diffMs / 1000));
+}
+
+async function redisGet(key) {
+  const url = `${UPSTASH_REDIS_REST_URL}/get/${encodeURIComponent(key)}`;
+  const resp = await fetch(url, {
+    headers: { Authorization: `Bearer ${UPSTASH_REDIS_REST_TOKEN}` },
+  });
+  const data = await resp.json();
+  return data?.result ?? null;
+}
+
+async function redisSetEx(key, ttlSeconds, value) {
+  const url = `${UPSTASH_REDIS_REST_URL}/set/${encodeURIComponent(
+    key
+  )}/${encodeURIComponent(value)}?EX=${ttlSeconds}`;
+  await fetch(url, {
+    headers: { Authorization: `Bearer ${UPSTASH_REDIS_REST_TOKEN}` },
+  });
 }
