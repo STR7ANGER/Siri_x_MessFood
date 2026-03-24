@@ -71,8 +71,11 @@ module.exports = async function handler(req, res) {
     }
 
     if (UPSTASH_REDIS_REST_URL && UPSTASH_REDIS_REST_TOKEN) {
-      const ttlSeconds = secondsUntilNext1210IST();
-      await redisSetEx(cacheKey, ttlSeconds, JSON.stringify(result));
+      // Only cache when we have a successful, non-empty meal list
+      if (response.ok && Array.isArray(meals) && meals.length > 0) {
+        const ttlSeconds = secondsUntilNext0005IST();
+        await redisSetEx(cacheKey, ttlSeconds, JSON.stringify(result));
+      }
     }
 
     res.status(200).json(result);
@@ -132,7 +135,7 @@ function cacheKeyForDay(day) {
   return `menu:${dateStr}:${day}`;
 }
 
-function secondsUntilNext1210IST() {
+function secondsUntilNext0005IST() {
   const now = new Date();
   const formatter = new Intl.DateTimeFormat("en-US", {
     timeZone: "Asia/Kolkata",
@@ -156,11 +159,12 @@ function secondsUntilNext1210IST() {
   const second = Number(parts.second);
 
   const currentIST = new Date(Date.UTC(year, month, day, hour, minute, second));
-  const cutoffIST = new Date(Date.UTC(year, month, day, 12, 10, 0));
+  // 00:05 IST cutoff (midnight + 5 minutes)
+  const cutoffIST = new Date(Date.UTC(year, month, day, 0, 5, 0));
 
   let target = cutoffIST;
   if (currentIST >= cutoffIST) {
-    target = new Date(Date.UTC(year, month, day + 1, 12, 10, 0));
+    target = new Date(Date.UTC(year, month, day + 1, 0, 5, 0));
   }
 
   const diffMs = target.getTime() - currentIST.getTime();
